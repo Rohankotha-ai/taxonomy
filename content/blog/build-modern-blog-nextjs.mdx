@@ -1,0 +1,326 @@
+---
+title: Building a Modern Blog with Next.js and MDX
+description: A comprehensive guide to building a blog with markdown rendering, syntax highlighting, and a table of contents using Next.js 13.
+image: /images/blog/blog-post-1.jpg
+date: "2023-04-15"
+authors:
+  - shadcn
+---
+
+Building a modern blog requires more than just rendering text. You need rich markdown support, beautiful syntax highlighting for code snippets, and a navigable table of contents. In this post, we'll walk through how to build all of these features using Next.js 13, MDX, and Contentlayer.
+
+## Setting Up the Project
+
+Start by creating a new Next.js project with TypeScript and the App Router:
+
+```bash
+npx create-next-app@latest my-blog --typescript --app
+cd my-blog
+```
+
+Then install the key dependencies for our blog:
+
+```bash
+npm install contentlayer next-contentlayer rehype-pretty-code rehype-slug rehype-autolink-headings remark-gfm shiki
+```
+
+### Configuring Contentlayer
+
+Contentlayer transforms your MDX files into type-safe JSON data. Create a `contentlayer.config.js` at the root of your project:
+
+```js title="contentlayer.config.js"
+import { defineDocumentType, makeSource } from "contentlayer/source-files"
+
+export const Post = defineDocumentType(() => ({
+  name: "Post",
+  filePathPattern: `blog/**/*.mdx`,
+  contentType: "mdx",
+  fields: {
+    title: { type: "string", required: true },
+    description: { type: "string" },
+    date: { type: "date", required: true },
+    published: { type: "boolean", default: true },
+    image: { type: "string", required: true },
+    authors: {
+      type: "list",
+      of: { type: "string" },
+      required: true,
+    },
+  },
+}))
+
+export default makeSource({
+  contentDirPath: "./content",
+  documentTypes: [Post],
+})
+```
+
+### Directory Structure
+
+Organize your content like this:
+
+```
+content/
+  blog/
+    my-first-post.mdx
+    another-post.mdx
+  authors/
+    shadcn.mdx
+```
+
+## Working with MDX Components
+
+MDX lets you use React components inside your markdown. Here's how to set up custom components for rendering:
+
+```tsx title="components/mdx-components.tsx"
+import * as React from "react"
+import Image from "next/image"
+import { useMDXComponent } from "next-contentlayer/hooks"
+
+const components = {
+  h1: ({ className, ...props }) => (
+    <h1
+      className="mt-2 scroll-m-20 text-4xl font-bold tracking-tight"
+      {...props}
+    />
+  ),
+  h2: ({ className, ...props }) => (
+    <h2
+      className="mt-10 scroll-m-20 border-b pb-1 text-3xl font-semibold"
+      {...props}
+    />
+  ),
+  pre: ({ className, ...props }) => (
+    <pre
+      className="mb-4 mt-6 overflow-x-auto rounded-lg border bg-black py-4"
+      {...props}
+    />
+  ),
+  code: ({ className, ...props }) => (
+    <code
+      className="relative rounded border px-[0.3rem] py-[0.2rem] font-mono text-sm"
+      {...props}
+    />
+  ),
+  Image,
+}
+
+export function Mdx({ code }: { code: string }) {
+  const Component = useMDXComponent(code)
+  return <Component components={components} />
+}
+```
+
+## Syntax Highlighting with Rehype Pretty Code
+
+The `rehype-pretty-code` plugin uses [Shiki](https://shiki.matsu.io/) under the hood, giving you VS Code-quality syntax highlighting. Configure it in your Contentlayer setup:
+
+```js
+rehypePlugins: [
+  rehypeSlug,
+  [
+    rehypePrettyCode,
+    {
+      theme: "github-dark",
+      onVisitLine(node) {
+        if (node.children.length === 0) {
+          node.children = [{ type: "text", value: " " }]
+        }
+      },
+      onVisitHighlightedLine(node) {
+        node.properties.className.push("line--highlighted")
+      },
+    },
+  ],
+]
+```
+
+### Supported Languages
+
+Shiki supports a wide range of languages. Here are some examples:
+
+**TypeScript:**
+
+```typescript
+interface BlogPost {
+  title: string
+  description?: string
+  date: Date
+  published: boolean
+  slug: string
+}
+
+function getPublishedPosts(posts: BlogPost[]): BlogPost[] {
+  return posts
+    .filter((post) => post.published)
+    .sort((a, b) => b.date.getTime() - a.date.getTime())
+}
+```
+
+**Python:**
+
+```python
+from datetime import datetime
+from typing import Optional
+
+class BlogPost:
+    def __init__(self, title: str, date: datetime, published: bool = True):
+        self.title = title
+        self.date = date
+        self.published = published
+
+    def to_dict(self) -> dict:
+        return {
+            "title": self.title,
+            "date": self.date.isoformat(),
+            "published": self.published,
+        }
+```
+
+**CSS:**
+
+```css
+.blog-post {
+  max-width: 65ch;
+  margin: 0 auto;
+  line-height: 1.75;
+}
+
+.blog-post pre {
+  border-radius: 0.5rem;
+  padding: 1rem;
+  overflow-x: auto;
+}
+
+.blog-post code {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.875rem;
+}
+```
+
+## Building a Table of Contents
+
+A table of contents helps readers navigate long posts. We can generate one automatically from the MDX headings using `mdast-util-toc`:
+
+```typescript title="lib/toc.ts"
+import { toc } from "mdast-util-toc"
+import { remark } from "remark"
+import { visit } from "unist-util-visit"
+
+export async function getTableOfContents(content: string) {
+  const result = await remark()
+    .use(() => (node, file) => {
+      const table = toc(node)
+      file.data = getItems(table.map, {})
+    })
+    .process(content)
+
+  return result.data
+}
+```
+
+### Client-Side Active Heading
+
+To highlight the current section in the TOC, use an Intersection Observer:
+
+```tsx title="components/toc.tsx"
+function useActiveItem(itemIds: string[]) {
+  const [activeId, setActiveId] = React.useState<string>("")
+
+  React.useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            setActiveId(entry.target.id)
+          }
+        })
+      },
+      { rootMargin: "0% 0% -80% 0%" }
+    )
+
+    itemIds.forEach((id) => {
+      const element = document.getElementById(id)
+      if (element) observer.observe(element)
+    })
+
+    return () => {
+      itemIds.forEach((id) => {
+        const element = document.getElementById(id)
+        if (element) observer.unobserve(element)
+      })
+    }
+  }, [itemIds])
+
+  return activeId
+}
+```
+
+### Rendering the TOC
+
+The table of contents component renders a nested tree of links:
+
+```tsx
+function Tree({ tree, level = 1, activeItem }) {
+  return tree?.items?.length && level < 3 ? (
+    <ul className={cn("m-0 list-none", { "pl-4": level !== 1 })}>
+      {tree.items.map((item, index) => (
+        <li key={index} className="mt-0 pt-2">
+          <a
+            href={item.url}
+            className={cn(
+              "inline-block no-underline",
+              item.url === `#${activeItem}`
+                ? "font-medium text-primary"
+                : "text-sm text-muted-foreground"
+            )}
+          >
+            {item.title}
+          </a>
+          {item.items?.length ? (
+            <Tree tree={item} level={level + 1} activeItem={activeItem} />
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  ) : null
+}
+```
+
+## Putting It All Together
+
+With all the pieces in place, create a blog post page that combines markdown rendering, syntax highlighting, and the table of contents:
+
+```tsx title="app/blog/[slug]/page.tsx"
+export default async function PostPage({ params }) {
+  const post = await getPostFromParams(params)
+  const toc = await getTableOfContents(post.body.raw)
+
+  return (
+    <article className="relative max-w-3xl py-6 lg:py-10 xl:grid xl:max-w-none xl:grid-cols-[1fr_300px] xl:gap-10">
+      <div>
+        <h1>{post.title}</h1>
+        <Mdx code={post.body.code} />
+      </div>
+      <aside className="hidden xl:block">
+        <div className="sticky top-16">
+          <TableOfContents toc={toc} />
+        </div>
+      </aside>
+    </article>
+  )
+}
+```
+
+## Conclusion
+
+Building a modern blog with Next.js 13 gives you the best of both worlds: the developer experience of React with the content authoring experience of Markdown. With Contentlayer handling the content pipeline, rehype-pretty-code providing syntax highlighting, and a client-side table of contents for navigation, you have all the tools needed for a professional blogging platform.
+
+The key takeaways are:
+
+1. **Use Contentlayer** for type-safe MDX processing
+2. **Configure rehype-pretty-code** with Shiki for beautiful code blocks
+3. **Generate a table of contents** from markdown headings using `mdast-util-toc`
+4. **Track the active heading** with an Intersection Observer for smooth navigation
+
+Happy blogging!
